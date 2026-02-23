@@ -305,12 +305,18 @@ async def scrape_search(http: Session, query: str, proxies: dict, max_items: int
                 continue
             scraped_urls.add(prod_url)
 
+            # Searchanise returns WP internal URLs that 404 — try to resolve
+            # the pretty URL via redirect, otherwise use API data directly
+            final_url = prod_url
             try:
-                prod_resp = http.get(prod_url, proxies=proxies, timeout=30)
+                prod_resp = http.get(prod_url, proxies=proxies, timeout=30, allow_redirects=True)
                 if prod_resp.status_code == 200:
+                    # If we got redirected to the pretty URL, use it
+                    if prod_resp.url and prod_resp.url != prod_url:
+                        final_url = str(prod_resp.url).rstrip('/')
                     details = extract_product_details(prod_resp.text)
                     await Actor.push_data({
-                        'url': prod_url,
+                        'url': final_url,
                         'name': details['name'] or product.get('name', ''),
                         'price': details['price'] or product.get('price'),
                         'priceNumeric': details['priceNumeric'] or product.get('priceNumeric'),
@@ -320,35 +326,27 @@ async def scrape_search(http: Session, query: str, proxies: dict, max_items: int
                         'description': details['description'] or product.get('description'),
                         'scrapedAt': datetime.now(timezone.utc).isoformat(),
                     })
-                else:
-                    Actor.log.warning(f"Product page {prod_url} returned {prod_resp.status_code}, using API data")
-                    await Actor.push_data({
-                        'url': prod_url,
-                        'name': product.get('name', ''),
-                        'price': product.get('price'),
-                        'priceNumeric': product.get('priceNumeric'),
-                        'imageUrl': product.get('image'),
-                        'sku': product.get('sku'),
-                        'availability': product.get('availability', 'In Stock'),
-                        'description': product.get('description'),
-                        'scrapedAt': datetime.now(timezone.utc).isoformat(),
-                    })
-            except Exception as e:
-                Actor.log.warning(f"Failed to fetch product {prod_url}: {e}, using API data")
-                await Actor.push_data({
-                    'url': prod_url,
-                    'name': product.get('name', ''),
-                    'price': product.get('price'),
-                    'priceNumeric': product.get('priceNumeric'),
-                    'imageUrl': product.get('image'),
-                    'sku': product.get('sku'),
-                    'availability': product.get('availability', 'In Stock'),
-                    'description': product.get('description'),
-                    'scrapedAt': datetime.now(timezone.utc).isoformat(),
-                })
+                    products_scraped += 1
+                    Actor.log.info(f"Scraped {products_scraped}/{max_items} products")
+                    continue
+            except Exception:
+                pass
+
+            # Use API data directly
+            await Actor.push_data({
+                'url': final_url,
+                'name': product.get('name', ''),
+                'price': product.get('price'),
+                'priceNumeric': product.get('priceNumeric'),
+                'imageUrl': product.get('image'),
+                'sku': product.get('sku'),
+                'availability': product.get('availability', 'In Stock'),
+                'description': product.get('description'),
+                'scrapedAt': datetime.now(timezone.utc).isoformat(),
+            })
 
             products_scraped += 1
-            Actor.log.info(f"Scraped {products_scraped}/{max_items} products")
+            Actor.log.info(f"Scraped {products_scraped}/{max_items} products (API data)")
 
         start_index += batch_size
         if start_index >= total:
